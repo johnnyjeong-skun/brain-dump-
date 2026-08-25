@@ -72,6 +72,9 @@
   .gcal .s { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .freeline { font-size: 10px; color: var(--marker); font-weight: 700; margin-top: 4px; }
 
+  .guide { max-width: 1180px; margin: 8px auto 0; font-size: 11px; color: var(--ink-soft); line-height: 1.7; padding: 0 4px; }
+  .guide b { color: var(--ink); }
+
   .lifebar { max-width: 1180px; margin: 14px auto 0; }
   .lifehead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--ink-soft); }
   .lifehead input[type="date"] { font: inherit; font-size: 12px; padding: 5px 7px; border: 1px solid var(--rule); border-radius: 2px; background: var(--board); color: var(--ink); }
@@ -236,6 +239,10 @@
     <div class="todaybar" id="todaybar"></div>
     <div class="board board-priority" id="boardPriority"></div>
     <div class="board board-week" id="boardWeek"></div>
+    <div class="guide">
+      <b>예상</b> 그날 하려고 잡은 시간 · <b>실제</b> 그날 실제로 쓴 시간 · <b>오차 배수</b> 실제 ÷ 예상<br>
+      배수가 0.5면 계획을 실제의 두 배로 잡고 있다는 뜻이다. 두 주 연속 낮게 나오면 의지 문제가 아니라 계획이 틀린 거다. 다음 주 예상을 줄여라.
+    </div>
     <div class="stand"></div>
 
     <div class="lifebar">
@@ -415,7 +422,7 @@
       + '<button class="add" data-add="days.' + dayDef.k + '">+ 추가</button>'
       + freeHtml
       + '<div class="hours">'
-      + '<label>배정 <input type="number" min="0" step="0.5" data-h="plan" data-day="' + dayDef.k + '" value="' + esc(d.plan) + '"></label>'
+      + '<label>예상 <input type="number" min="0" step="0.5" data-h="plan" data-day="' + dayDef.k + '" value="' + esc(d.plan) + '"></label>'
       + '<label>실제 <input type="number" min="0" step="0.5" data-h="actual" data-day="' + dayDef.k + '" value="' + esc(d.actual) + '"></label>'
       + '</div></div>';
   }
@@ -433,7 +440,7 @@
       return f.name + " D-" + Math.ceil((new Date(f.date + "T00:00:00") - new Date()) / 86400000);
     }).join("<br>");
     return '<div class="cell cell-sum"><div class="cell-head"><span class="label">합계</span></div><div class="sumline">'
-      + '배정 <b class="' + (over ? "warn" : "") + '">' + plan.toFixed(1) + 'h</b>' + (budget ? ' / 가용 ' + budget.toFixed(1) + 'h' : "") + '<br>'
+      + '예상 <b class="' + (over ? "warn" : "") + '">' + plan.toFixed(1) + 'h</b>' + (budget ? ' / 가용 ' + budget.toFixed(1) + 'h' : "") + '<br>'
       + '실제 <b>' + actual.toFixed(1) + 'h</b><br>오차 배수 <b>' + (ratio ? ratio.toFixed(2) + "×" : "—") + '</b>'
       + (over ? '<br><span class="warn">가용 초과다. 빼라.</span>' : "")
       + (hot ? '<br><span class="warn">3일 이상 미룬 항목 ' + hot + '개</span>' : "")
@@ -540,11 +547,29 @@
     if (it) { it[act === "time" ? "time" : "text"] = t.value; save(); }
   }
 
+  function onKeydown(e) {
+    if (e.key !== "Enter") return;
+    var t = e.target;
+    if (!t.classList || (!t.classList.contains("txt") && !t.classList.contains("time"))) return;
+    e.preventDefault();
+    var row = t.closest(".item");
+    if (!row) return;
+    var path = row.getAttribute("data-path");
+    var l = listAt(path);
+    var i = l.findIndex(function (x) { return x.id === row.getAttribute("data-id"); });
+    var it = { id: uid(), text: "", time: "", done: false, carried: 0 };
+    l.splice(i + 1, 0, it);
+    save(); render();
+    var el = document.querySelector('.item[data-id="' + it.id + '"] .txt');
+    if (el) el.focus();
+  }
+
   ["boardDump", "todaybar", "boardPriority", "boardWeek"].forEach(function (id) {
     var el = document.getElementById(id);
     el.addEventListener("click", onClick);
     el.addEventListener("change", onChange);
     el.addEventListener("input", onInput);
+    el.addEventListener("keydown", onKeydown);
   });
 
   document.getElementById("budget").addEventListener("input", function (e) { data.budget = e.target.value; save(); render(); });
@@ -679,7 +704,7 @@
     if (o.op === "move") return "이동 · \"" + o.match + "\" → " + o.target.toUpperCase();
     if (o.op === "done") return "완료 처리 · " + o.match;
     if (o.op === "delete") return "삭제 · " + o.match;
-    if (o.op === "hours") return "시간 · " + o.day.toUpperCase() + (o.plan != null ? " 배정 " + o.plan + "h" : "") + (o.actual != null ? " 실제 " + o.actual + "h" : "");
+    if (o.op === "hours") return "시간 · " + o.day.toUpperCase() + (o.plan != null ? " 예상 " + o.plan + "h" : "") + (o.actual != null ? " 실제 " + o.actual + "h" : "");
     if (o.op === "budget") return "이번 주 가용시간 → " + o.value + "h";
     return JSON.stringify(o);
   }
@@ -1010,7 +1035,7 @@
       cols += '<div class="lifecol" data-y="' + y + '"><span class="yl">' + (y % 10 === 0 ? y : "") + '</span>' + dots + '</div>';
     }
     lifeGrid.innerHTML = '<div class="lifecols">' + cols + '</div>'
-      + '<div class="lifelegend">세로 한 줄이 1년(12개월), 칸 하나가 한 달. 가로축은 나이다.</div>';
+      + '<div class="lifelegend">칸 하나가 한 달, 세로 한 줄이 1년. 가로축은 0세부터 100세까지다.</div>';
     var cur = lifeGrid.querySelector(".dot-m.cur");
     if (cur) cur.closest(".lifecol").scrollIntoView({ block: "nearest", inline: "center" });
   }
