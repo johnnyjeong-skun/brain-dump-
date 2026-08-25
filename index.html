@@ -67,6 +67,26 @@
   .syncpanel .hint { font-size: 11px; color: var(--ink-soft); line-height: 1.6; }
   .syncpanel .hint b { color: var(--ink); }
 
+  .gcal { font-size: 11px; color: var(--ink-soft); line-height: 1.5; display: flex; gap: 5px; padding: 1px 0 1px 19px; }
+  .gcal .t { font-weight: 700; flex: 0 0 50px; }
+  .gcal .s { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .freeline { font-size: 10px; color: var(--marker); font-weight: 700; margin-top: 4px; }
+
+  .lifebar { max-width: 1180px; margin: 14px auto 0; }
+  .lifehead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--ink-soft); }
+  .lifehead input[type="date"] { font: inherit; font-size: 12px; padding: 5px 7px; border: 1px solid var(--rule); border-radius: 2px; background: var(--board); color: var(--ink); }
+  .lifegrid {
+    margin-top: 10px; background: var(--board); border: 1px solid var(--rule); border-radius: 6px;
+    padding: 14px 12px; overflow-x: auto;
+  }
+  .lifecols { display: flex; gap: 2px; align-items: flex-start; }
+  .lifecol { display: flex; flex-direction: column; gap: 2px; }
+  .lifecol .yl { font-size: 8px; color: var(--ink-faint); height: 12px; line-height: 12px; text-align: center; }
+  .dot-m { width: 7px; height: 7px; border-radius: 1px; background: var(--rule-soft); }
+  .dot-m.past { background: var(--ink); }
+  .dot-m.cur { background: var(--marker); box-shadow: 0 0 0 2px rgba(31,79,216,0.25); }
+  .lifelegend { font-size: 10px; color: var(--ink-faint); margin-top: 10px; }
+
   .board { background: var(--board); border: 1px solid var(--rule); border-radius: 10px; display: grid; overflow: hidden; }
   .board-dump { grid-template-columns: 1fr; margin-bottom: 14px; }
   .board-dump .cell { border-right: none; border-bottom: none; min-height: 96px; }
@@ -165,10 +185,27 @@
     <div class="budget"><span>이번 주 가용</span><input id="budget" type="number" min="0" step="0.5" placeholder="0"><span>h</span></div>
     <button class="btn" id="exportBtn">내보내기</button>
     <button class="btn" id="importBtn">불러오기</button>
+    <button class="btn" id="calBtn">캘린더</button>
     <button class="btn" id="syncBtn">동기화</button>
     <button class="btn" id="keyBtn" style="display:none">API 키</button>
     <button class="btn btn-primary" id="asideToggle">정리 도우미</button>
     <input type="file" id="importFile" accept="application/json" style="display:none">
+  </div>
+
+  <div class="syncpanel" id="calPanel" style="display:none">
+    <div class="row">
+      <label>클라이언트 ID</label>
+      <input id="gClient" placeholder="…apps.googleusercontent.com">
+      <button class="btn btn-primary" id="gConnect">연결</button>
+    </div>
+    <div class="row">
+      <label>하루 활동시간</label>
+      <input id="gAwake" type="number" min="4" max="24" step="0.5" style="max-width:80px;flex:0 0 80px" value="16">
+      <button class="btn" id="gPull">일정 가져오기</button>
+      <button class="btn" id="gPush">보드 → 캘린더</button>
+      <button class="btn" id="gBudget">가용시간 자동 계산</button>
+    </div>
+    <div class="hint" id="calHint"></div>
   </div>
 
   <div class="syncpanel" id="syncPanel" style="display:none">
@@ -200,6 +237,16 @@
     <div class="board board-priority" id="boardPriority"></div>
     <div class="board board-week" id="boardWeek"></div>
     <div class="stand"></div>
+
+    <div class="lifebar">
+      <div class="lifehead">
+        <span class="label">생애</span>
+        <input type="date" id="birth">
+        <span id="lifeText"></span>
+        <button class="btn" id="lifeToggle">펼치기</button>
+      </div>
+      <div class="lifegrid" id="lifeGrid" style="display:none"></div>
+    </div>
   </div>
 
   <div class="aside" id="aside">
@@ -350,11 +397,23 @@
     var dt = shift(mondayOf(focus), idx);
     var focused = keyOf(dt) === fkey();
     d.items.sort(function (a, b) { return tmin(a.time) - tmin(b.time); });
+    var gc = gcalFor(dayDef.k);
+    var gcHtml = "", freeHtml = "";
+    if (gc) {
+      gcHtml = gc.map(function (x) {
+        return '<div class="gcal"><span class="t">' + esc(x.time) + '</span><span class="s">' + esc(x.text) + '</span></div>';
+      }).join("");
+      var awake = parseFloat(document.getElementById("gAwake").value) || 16;
+      var busy = gc.reduce(function (s, x) { return s + x.h; }, 0);
+      freeHtml = '<div class="freeline">빈 시간 ' + (Math.round(Math.max(0, awake - busy) * 10) / 10) + 'h</div>';
+    }
     return '<div class="cell' + (focused ? " day-focus" : "") + '">'
       + '<div class="cell-head"><span class="label">' + dayDef.en + '</span>'
       + '<button class="day-date" data-focus="' + keyOf(dt) + '">' + dt.getDate() + '</button></div>'
+      + gcHtml
       + '<div class="items">' + d.items.map(function (it) { return itemRow(it, "days." + dayDef.k, true); }).join("") + '</div>'
       + '<button class="add" data-add="days.' + dayDef.k + '">+ 추가</button>'
+      + freeHtml
       + '<div class="hours">'
       + '<label>배정 <input type="number" min="0" step="0.5" data-h="plan" data-day="' + dayDef.k + '" value="' + esc(d.plan) + '"></label>'
       + '<label>실제 <input type="number" min="0" step="0.5" data-h="actual" data-day="' + dayDef.k + '" value="' + esc(d.actual) + '"></label>'
@@ -763,6 +822,203 @@
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(function () {});
   }
+
+  /* ---------- 구글 캘린더 ---------- */
+  var G_CLIENT = "wb:gclient", G_AWAKE = "wb:gawake";
+  var gToken = null, gTokenClient = null;
+  var gcalCache = {};
+  var calPanel = document.getElementById("calPanel");
+  var calHint = document.getElementById("calHint");
+  var gClientInput = document.getElementById("gClient");
+  var gAwakeInput = document.getElementById("gAwake");
+
+  gClientInput.value = lsGet(G_CLIENT);
+  if (lsGet(G_AWAKE)) gAwakeInput.value = lsGet(G_AWAKE);
+  gClientInput.addEventListener("input", function () { lsSet(G_CLIENT, gClientInput.value.trim()); });
+  gAwakeInput.addEventListener("input", function () { lsSet(G_AWAKE, gAwakeInput.value); render(); });
+
+  document.getElementById("calBtn").onclick = function () {
+    calPanel.style.display = calPanel.style.display === "none" ? "" : "none";
+    if (calPanel.style.display === "" && !calHint.innerHTML) {
+      calHint.innerHTML = "설정: console.cloud.google.com → 프로젝트 생성 → <b>Google Calendar API</b> 사용 설정 → OAuth 동의 화면(외부, 테스트 사용자에 본인 이메일 추가) → 사용자 인증 정보 → OAuth 클라이언트 ID → <b>웹 애플리케이션</b> → 승인된 JavaScript 원본에 <b>" + esc(location.origin) + "</b> 등록. 나온 클라이언트 ID를 여기에 붙여넣어라.";
+    }
+  };
+
+  function loadGis() {
+    return new Promise(function (res, rej) {
+      if (window.google && window.google.accounts) return res();
+      var s = document.createElement("script");
+      s.src = "https://accounts.google.com/gsi/client";
+      s.onload = res; s.onerror = function () { rej(new Error("스크립트 로드 실패")); };
+      document.head.appendChild(s);
+    });
+  }
+
+  document.getElementById("gConnect").onclick = async function () {
+    var cid = gClientInput.value.trim();
+    if (!cid) { calHint.textContent = "클라이언트 ID부터 넣어라."; return; }
+    calHint.textContent = "구글 로그인 창을 여는 중…";
+    try {
+      await loadGis();
+      gTokenClient = google.accounts.oauth2.initTokenClient({
+        client_id: cid,
+        scope: "https://www.googleapis.com/auth/calendar.events",
+        callback: function (r) {
+          if (r.error) { calHint.textContent = "연결 실패: " + r.error; return; }
+          gToken = r.access_token;
+          calHint.textContent = "연결됐다. 토큰은 1시간 뒤 만료된다 — 그때 다시 연결하면 된다.";
+        }
+      });
+      gTokenClient.requestAccessToken();
+    } catch (e) { calHint.textContent = "실패했다 (" + e.message + "). 배포한 주소에서 열어야 동작한다."; }
+  };
+
+  function needToken() {
+    if (!gToken) { calHint.textContent = "먼저 연결을 눌러라."; return true; }
+    return false;
+  }
+
+  document.getElementById("gPull").onclick = async function () {
+    if (needToken()) return;
+    calHint.textContent = "가져오는 중…";
+    var m = mondayOf(focus), e = shift(m, 7);
+    var url = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+      + "?singleEvents=true&orderBy=startTime&maxResults=250"
+      + "&timeMin=" + encodeURIComponent(new Date(m).toISOString())
+      + "&timeMax=" + encodeURIComponent(new Date(e).toISOString());
+    try {
+      var res = await fetch(url, { headers: { Authorization: "Bearer " + gToken } });
+      if (!res.ok) throw new Error(res.status + "");
+      var j = await res.json();
+      var byDay = {};
+      DAYKEYS.forEach(function (k) { byDay[k] = []; });
+      (j.items || []).forEach(function (ev) {
+        if (!ev.start) return;
+        var isAll = !ev.start.dateTime;
+        var st = new Date(ev.start.dateTime || (ev.start.date + "T00:00:00"));
+        var en = new Date((ev.end && (ev.end.dateTime || (ev.end.date + "T00:00:00"))) || st);
+        var idx = (st.getDay() + 6) % 7;
+        var k = DAYKEYS[idx]; if (!byDay[k]) return;
+        var hrs = isAll ? 0 : Math.max(0, (en - st) / 3600000);
+        var hh = st.getHours(), ap = hh >= 12 ? "PM" : "AM", h12 = hh % 12 || 12;
+        byDay[k].push({
+          time: isAll ? "종일" : h12 + (st.getMinutes() ? ":" + String(st.getMinutes()).padStart(2, "0") : "") + ap,
+          text: ev.summary || "(제목 없음)",
+          h: hrs,
+          mine: !!(ev.extendedProperties && ev.extendedProperties.private && ev.extendedProperties.private.wb)
+        });
+      });
+      gcalCache[weekKey()] = byDay;
+      calHint.textContent = (j.items || []).length + "건 가져왔다.";
+      render();
+    } catch (err) { calHint.textContent = "가져오기 실패 (" + err.message + ")."; }
+  };
+
+  document.getElementById("gPush").onclick = async function () {
+    if (needToken()) return;
+    var m = mondayOf(focus), queue = [];
+    DAYS.forEach(function (d, i) {
+      data.days[d.k].items.forEach(function (it) {
+        if (it.gid || !it.text.trim() || !it.time.trim()) return;
+        var mins = tmin(it.time);
+        if (mins > 24 * 60) return;
+        var day = shift(m, i);
+        var st = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.floor(mins / 60), mins % 60);
+        queue.push({ it: it, st: st });
+      });
+    });
+    if (!queue.length) { calHint.textContent = "올릴 게 없다. 시각이 적힌 항목만 올라간다."; return; }
+    if (!confirm(queue.length + "건을 구글 캘린더에 만든다. 계속할까?")) return;
+    calHint.textContent = "올리는 중…";
+    var ok = 0;
+    for (var i = 0; i < queue.length; i++) {
+      var q = queue[i], en = new Date(q.st.getTime() + 3600000);
+      try {
+        var res = await fetch("https://www.googleapis.com/calendar/v3/calendars/primary/events", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + gToken, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            summary: q.it.text,
+            start: { dateTime: q.st.toISOString() },
+            end: { dateTime: en.toISOString() },
+            extendedProperties: { private: { wb: q.it.id } }
+          })
+        });
+        if (res.ok) { var ev = await res.json(); q.it.gid = ev.id; ok++; }
+      } catch (e) {}
+    }
+    save(); render();
+    calHint.textContent = ok + "건 올렸다. 보드가 만든 일정에만 표식이 붙는다 — 손으로 넣은 일정은 건드리지 않는다.";
+  };
+
+  document.getElementById("gBudget").onclick = function () {
+    var c = gcalCache[weekKey()];
+    if (!c) { calHint.textContent = "먼저 일정을 가져와라."; return; }
+    var awake = parseFloat(gAwakeInput.value) || 16;
+    var total = DAYKEYS.reduce(function (a, k) {
+      var busy = c[k].reduce(function (s, x) { return s + x.h; }, 0);
+      return a + Math.max(0, awake - busy);
+    }, 0);
+    data.budget = String(Math.round(total * 10) / 10);
+    save(); render();
+    calHint.textContent = "빈 시간 합계 " + data.budget + "h 를 이번 주 가용시간에 넣었다. 이건 상한이지 목표가 아니다.";
+  };
+
+  function gcalFor(dayKey) {
+    var c = gcalCache[weekKey()];
+    return c ? c[dayKey] : null;
+  }
+
+  /* ---------- 생애 ---------- */
+  var BIRTH = "meta:birth", LIFE_YEARS = 100;
+  var birthInput = document.getElementById("birth");
+  var lifeGrid = document.getElementById("lifeGrid");
+
+  document.getElementById("lifeToggle").onclick = function () {
+    var open = lifeGrid.style.display === "none";
+    lifeGrid.style.display = open ? "" : "none";
+    this.textContent = open ? "접기" : "펼치기";
+    if (open) drawLife();
+  };
+  birthInput.addEventListener("change", async function () {
+    await store.set(BIRTH, birthInput.value);
+    lifeSummary(); if (lifeGrid.style.display !== "none") drawLife();
+  });
+
+  function monthsLived() {
+    if (!birthInput.value) return null;
+    var p = birthInput.value.split("-");
+    var b = new Date(+p[0], +p[1] - 1, +p[2]), n = new Date();
+    return (n.getFullYear() - b.getFullYear()) * 12 + (n.getMonth() - b.getMonth()) + (n.getDate() >= b.getDate() ? 0 : -1);
+  }
+  function lifeSummary() {
+    var el = document.getElementById("lifeText"), m = monthsLived();
+    if (m == null) { el.textContent = "생년월일을 넣으면 한 달을 한 칸으로 표시한다."; return; }
+    var total = LIFE_YEARS * 12;
+    el.innerHTML = "<b>" + m + "</b> / " + total + "개월 지남 · 남은 " + (total - m) + "개월";
+  }
+  function drawLife() {
+    var m = monthsLived();
+    if (m == null) { lifeGrid.innerHTML = '<div class="hint">생년월일부터 넣어라.</div>'; return; }
+    var cols = "";
+    for (var y = 0; y < LIFE_YEARS; y++) {
+      var dots = "";
+      for (var i = 0; i < 12; i++) {
+        var idx = y * 12 + i;
+        dots += '<div class="dot-m' + (idx < m ? " past" : idx === m ? " cur" : "") + '"></div>';
+      }
+      cols += '<div class="lifecol" data-y="' + y + '"><span class="yl">' + (y % 10 === 0 ? y : "") + '</span>' + dots + '</div>';
+    }
+    lifeGrid.innerHTML = '<div class="lifecols">' + cols + '</div>'
+      + '<div class="lifelegend">세로 한 줄이 1년(12개월), 칸 하나가 한 달. 가로축은 나이다.</div>';
+    var cur = lifeGrid.querySelector(".dot-m.cur");
+    if (cur) cur.closest(".lifecol").scrollIntoView({ block: "nearest", inline: "center" });
+  }
+  (async function () {
+    var r = await store.get(BIRTH);
+    if (r) birthInput.value = r.value;
+    lifeSummary();
+  })();
 
   load();
 })();
