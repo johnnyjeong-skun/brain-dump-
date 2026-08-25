@@ -82,13 +82,26 @@
     margin-top: 10px; background: var(--board); border: 1px solid var(--rule); border-radius: 6px;
     padding: 14px 12px; overflow-x: auto;
   }
-  .lifecols { display: flex; gap: 2px; align-items: flex-start; }
+  .fixedbox { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--rule-soft); }
+  .fixedbox input {
+    width: 100%; font: inherit; font-size: 12px; color: var(--ink); border: none;
+    border-bottom: 1px solid var(--rule-soft); background: transparent; padding: 3px 0;
+  }
+  .fixedbox input:focus { outline: none; border-bottom-color: var(--marker); }
+  .fixedbox input::placeholder { color: var(--ink-faint); }
+  .fx-row { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; }
+  .fx-row .fx-date { flex: 1; }
+  .fx-dday { font-size: 12px; font-weight: 700; color: var(--marker); white-space: nowrap; }
+
+  .lifecols { display: flex; gap: 2px; align-items: flex-start; justify-content: center; }
+  .lifelegend { font-size: 10px; color: var(--ink-faint); margin-top: 10px; text-align: center; }
+  .lifepct { font-size: 12px; color: var(--ink); margin-top: 12px; text-align: center; }
+  .lifepct b { color: var(--marker); }
   .lifecol { display: flex; flex-direction: column; gap: 2px; }
   .lifecol .yl { font-size: 8px; color: var(--ink-faint); height: 12px; line-height: 12px; text-align: center; }
   .dot-m { width: 7px; height: 7px; border-radius: 1px; background: var(--rule-soft); }
   .dot-m.past { background: var(--ink); }
   .dot-m.cur { background: var(--marker); box-shadow: 0 0 0 2px rgba(31,79,216,0.25); }
-  .lifelegend { font-size: 10px; color: var(--ink-faint); margin-top: 10px; }
 
   .board { background: var(--board); border: 1px solid var(--rule); border-radius: 10px; display: grid; overflow: hidden; }
   .board-dump { grid-template-columns: 1fr; margin-bottom: 14px; }
@@ -188,7 +201,7 @@
     <div class="budget"><span>이번 주 가용</span><input id="budget" type="number" min="0" step="0.5" placeholder="0"><span>h</span></div>
     <button class="btn" id="exportBtn">내보내기</button>
     <button class="btn" id="importBtn">불러오기</button>
-    <button class="btn" id="calBtn">캘린더</button>
+    <button class="btn" id="calBtn">구글 캘린더</button>
     <button class="btn" id="syncBtn">동기화</button>
     <button class="btn" id="keyBtn" style="display:none">API 키</button>
     <button class="btn btn-primary" id="asideToggle">정리 도우미</button>
@@ -248,7 +261,7 @@
     <div class="lifebar">
       <div class="lifehead">
         <span class="label">생애</span>
-        <input type="date" id="birth">
+        <input type="text" id="birth" inputmode="numeric" placeholder="0000.00.00" maxlength="10" style="font:inherit;font-size:12px;padding:5px 7px;border:1px solid var(--rule);border-radius:2px;background:var(--board);color:var(--ink);width:110px">
         <span id="lifeText"></span>
         <button class="btn" id="lifeToggle">펼치기</button>
       </div>
@@ -277,7 +290,13 @@
   ];
   var DAYKEYS = DAYS.map(function (d) { return d.k; });
   var NOW_SOFT = 3;
-  var FIXED = [{ name: "토익 정기시험", date: "2026-09-06" }];
+  var fixedMeta = { name: "", date: "" };
+  function parseYmd(s) {
+    var m = String(s || "").trim().match(/^(\d{4})[.\-\/]?(\d{2})[.\-\/]?(\d{2})$/);
+    if (!m) return null;
+    var d = new Date(+m[1], +m[2] - 1, +m[3]);
+    return isNaN(d) ? null : d;
+  }
 
   var STANDALONE = !(window.storage && typeof window.storage.get === "function");
   var store = {
@@ -436,15 +455,19 @@
     var hot = ["now", "next", "later"].reduce(function (a, b) {
       return a + pri()[b].filter(function (i) { return (i.carried || 0) >= 3; }).length;
     }, 0);
-    var dday = FIXED.map(function (f) {
-      return f.name + " D-" + Math.ceil((new Date(f.date + "T00:00:00") - new Date()) / 86400000);
-    }).join("<br>");
+    var fd = parseYmd(fixedMeta.date);
+    var dday = fd ? "D-" + Math.ceil((fd - new Date()) / 86400000) : "";
     return '<div class="cell cell-sum"><div class="cell-head"><span class="label">합계</span></div><div class="sumline">'
       + '예상 <b class="' + (over ? "warn" : "") + '">' + plan.toFixed(1) + 'h</b>' + (budget ? ' / 가용 ' + budget.toFixed(1) + 'h' : "") + '<br>'
       + '실제 <b>' + actual.toFixed(1) + 'h</b><br>오차 배수 <b>' + (ratio ? ratio.toFixed(2) + "×" : "—") + '</b>'
       + (over ? '<br><span class="warn">가용 초과다. 빼라.</span>' : "")
       + (hot ? '<br><span class="warn">3일 이상 미룬 항목 ' + hot + '개</span>' : "")
-      + (dday ? '<br><br>' + dday : "") + '</div></div>';
+      + '</div>'
+      + '<div class="fixedbox">'
+      + '<input class="fx-name" data-fx="name" value="' + esc(fixedMeta.name) + '" placeholder="TBD — 마감 이름">'
+      + '<div class="fx-row"><input class="fx-date" data-fx="date" value="' + esc(fixedMeta.date) + '" placeholder="0000.00.00">'
+      + '<span class="fx-dday">' + dday + '</span></div>'
+      + '</div></div>';
   }
 
   function render() {
@@ -540,7 +563,17 @@
     if (t.getAttribute("data-h")) { data.days[t.getAttribute("data-day")][t.getAttribute("data-h")] = t.value; save(); render(); }
   }
   function onInput(e) {
-    var t = e.target, act = t.getAttribute("data-act");
+    var t = e.target;
+    if (t.getAttribute && t.getAttribute("data-fx")) {
+      fixedMeta[t.getAttribute("data-fx")] = t.value;
+      store.set("meta:fixed", JSON.stringify(fixedMeta));
+      var box = t.closest(".fixedbox");
+      var dd = box && box.querySelector(".fx-dday");
+      var fd = parseYmd(fixedMeta.date);
+      if (dd) dd.textContent = fd ? "D-" + Math.ceil((fd - new Date()) / 86400000) : "";
+      return;
+    }
+    var act = t.getAttribute("data-act");
     if (act !== "text" && act !== "time") return;
     var r = t.closest(".item");
     var it = listAt(r.getAttribute("data-path")).find(function (x) { return x.id === r.getAttribute("data-id"); });
@@ -569,8 +602,8 @@
     el.addEventListener("click", onClick);
     el.addEventListener("change", onChange);
     el.addEventListener("input", onInput);
-    el.addEventListener("keydown", onKeydown);
   });
+  document.getElementById("wb-root").addEventListener("keydown", onKeydown, true);
 
   document.getElementById("budget").addEventListener("input", function (e) { data.budget = e.target.value; save(); render(); });
   document.getElementById("prevW").onclick = function () { focus = shift(focus, -7); load(); };
@@ -636,12 +669,12 @@
   function ctx() {
     var d = data.days[DAYKEYS[(focus.getDay() + 6) % 7]];
     return {
-      기준일: fkey(), 오늘: keyOf(new Date()), 고정마감: FIXED, 주간가용시간: data.budget,
+      기준일: fkey(), 오늘: keyOf(new Date()), 고정마감: fixedMeta, 주간가용시간: data.budget,
       NOW: pri().now.map(function (i) { return i.text; }).filter(Boolean),
       NEXT: pri().next.map(function (i) { return i.text; }).filter(Boolean),
       LATER: pri().later.map(function (i) { return i.text; }).filter(Boolean),
       오늘일정: d.items.map(function (i) { return (i.time ? i.time + " " : "") + i.text; }).filter(Boolean),
-      오늘배정: d.plan, 오늘실제: d.actual
+      오늘예상: d.plan, 오늘실제: d.actual
     };
   }
 
@@ -1005,26 +1038,27 @@
     this.textContent = open ? "접기" : "펼치기";
     if (open) drawLife();
   };
-  birthInput.addEventListener("change", async function () {
+  birthInput.addEventListener("input", async function () {
     await store.set(BIRTH, birthInput.value);
     lifeSummary(); if (lifeGrid.style.display !== "none") drawLife();
   });
 
   function monthsLived() {
-    if (!birthInput.value) return null;
-    var p = birthInput.value.split("-");
-    var b = new Date(+p[0], +p[1] - 1, +p[2]), n = new Date();
+    var b = parseYmd(birthInput.value);
+    if (!b) return null;
+    var n = new Date();
     return (n.getFullYear() - b.getFullYear()) * 12 + (n.getMonth() - b.getMonth()) + (n.getDate() >= b.getDate() ? 0 : -1);
   }
   function lifeSummary() {
     var el = document.getElementById("lifeText"), m = monthsLived();
-    if (m == null) { el.textContent = "생년월일을 넣으면 한 달을 한 칸으로 표시한다."; return; }
+    if (m == null) { el.textContent = "생년월일을 0000.00.00 형식으로 넣어라."; return; }
     var total = LIFE_YEARS * 12;
     el.innerHTML = "<b>" + m + "</b> / " + total + "개월 지남 · 남은 " + (total - m) + "개월";
   }
   function drawLife() {
     var m = monthsLived();
-    if (m == null) { lifeGrid.innerHTML = '<div class="hint">생년월일부터 넣어라.</div>'; return; }
+    if (m == null) { lifeGrid.innerHTML = '<div class="hint">생년월일을 0000.00.00 형식으로 넣어라.</div>'; return; }
+    var total = LIFE_YEARS * 12;
     var cols = "";
     for (var y = 0; y < LIFE_YEARS; y++) {
       var dots = "";
@@ -1035,14 +1069,17 @@
       cols += '<div class="lifecol" data-y="' + y + '"><span class="yl">' + (y % 10 === 0 ? y : "") + '</span>' + dots + '</div>';
     }
     lifeGrid.innerHTML = '<div class="lifecols">' + cols + '</div>'
+      + '<div class="lifepct">현재 당신은 인생의 <b>' + (m / total * 100).toFixed(1) + '%</b>를 지나고 계십니다.</div>'
       + '<div class="lifelegend">칸 하나가 한 달, 세로 한 줄이 1년. 가로축은 0세부터 100세까지다.</div>';
-    var cur = lifeGrid.querySelector(".dot-m.cur");
-    if (cur) cur.closest(".lifecol").scrollIntoView({ block: "nearest", inline: "center" });
   }
   (async function () {
     var r = await store.get(BIRTH);
     if (r) birthInput.value = r.value;
     lifeSummary();
+    try {
+      var f = await store.get("meta:fixed");
+      if (f) { fixedMeta = JSON.parse(f.value); if (data) render(); }
+    } catch (e) {}
   })();
 
   load();
