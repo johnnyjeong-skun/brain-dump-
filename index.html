@@ -199,6 +199,7 @@
     </div>
     <div class="spacer"></div>
     <div class="budget"><span>이번 주 가용</span><input id="budget" type="number" min="0" step="0.5" placeholder="0"><span>h</span></div>
+    <span id="syncStatus" style="font-size:11px;color:var(--ink-soft)"></span>
     <button class="btn" id="exportBtn">내보내기</button>
     <button class="btn" id="importBtn">불러오기</button>
     <button class="btn" id="calBtn">구글 캘린더</button>
@@ -234,6 +235,10 @@
       <input id="ghGist" placeholder="비워두면 처음 올릴 때 자동으로 만든다">
       <button class="btn" id="syncPush">올리기</button>
       <button class="btn" id="syncPull">내려받기</button>
+    </div>
+    <div class="row">
+      <label style="min-width:auto"><input type="checkbox" id="autoSync" style="min-width:auto;flex:0 0 auto;width:auto"> 자동 동기화</label>
+      <span class="hint" style="margin:0">켜두면 수정 4초 뒤 자동으로 올라가고, 페이지를 열 때 최신본을 자동으로 내려받는다.</span>
     </div>
     <div class="hint" id="syncHint"></div>
   </div>
@@ -368,6 +373,7 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(function () {
       store.set("board:" + weekKey(), JSON.stringify(data)).catch(function (e) { console.error("저장 실패", e); });
+      if (window.__wbAutoPush) window.__wbAutoPush();
     }, 500);
   }
   function pri() { return data.pri[fkey()]; }
@@ -829,52 +835,126 @@
     return out;
   }
 
-  document.getElementById("syncPush").onclick = async function () {
-    var token = tokenInput.value.trim();
-    if (!token) { hint.textContent = "토큰부터 넣어라."; return; }
-    hint.textContent = "올리는 중…";
+  var AUTO = "wb:autosync", LOCAL_TS = "wb:localts";
+  var autoTimer = null, syncing = false;
+  var statusEl = document.getElementById("syncStatus");
+  var autoBox = document.getElementById("autoSync");
+  autoBox.checked = lsGet(AUTO) !== "off";
+  autoBox.addEventListener("change", function () {
+    lsSet(AUTO, autoBox.checked ? "on" : "off");
+    setStatus(autoBox.checked ? "자동 동기화 켬" : "자동 동기화 끔");
+    if (autoBox.checked) scheduleAutoPush();
+  });
+
+  function setStatus(t) { statusEl.textContent = t || ""; }
+  function creds() { return { token: tokenInput.value.trim(), gid: gistInput.value.trim() }; }
+  function stamp() { var t = new Date().toISOString(); lsSet(LOCAL_TS, t); return t; }
+
+  async function pushAll(silent) {
+    var c = creds();
+    if (!c.token) { if (!silent) hint.textContent = "토큰부터 넣어라."; return false; }
+    if (syncing) return false;
+    syncing = true; setStatus("올리는 중…");
+    if (!silent) hint.textContent = "올리는 중…";
     try {
+      var body = await collectAll();
+      body.__updated = lsGet(LOCAL_TS) || new Date().toISOString();
       var payload = { files: {} };
-      payload.files[GH_FILE] = { content: JSON.stringify(await collectAll(), null, 2) };
-      var gid = gistInput.value.trim();
-      var url = gid ? "https://api.github.com/gists/" + gid : "https://api.github.com/gists";
-      if (!gid) { payload.description = "주간보드 데이터"; payload.public = false; }
+      payload.files[GH_FILE] = { content: JSON.stringify(body, null, 2) };
+      var url = c.gid ? "https://api.github.com/gists/" + c.gid : "https://api.github.com/gists";
+      if (!c.gid) { payload.description = "주간보드 데이터"; payload.public = false; }
       var res = await fetch(url, {
-        method: gid ? "PATCH" : "POST",
-        headers: { "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "Content-Type": "application/json" },
+        method: c.gid ? "PATCH" : "POST",
+        headers: { "Authorization": "Bearer " + c.token, "Accept": "application/vnd.github+json", "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
       if (!res.ok) throw new Error(res.status + "");
       var j = await res.json();
-      if (!gid) { gistInput.value = j.id; lsSet(GH_GIST, j.id); }
-      hint.innerHTML = "올렸다. 다른 기기에서는 같은 토큰과 Gist ID <b>" + esc(gistInput.value) + "</b> 를 넣고 내려받기를 누르면 된다.";
+      if (!c.gid) { gistInput.value = j.id; lsSet(GH_GIST, j.id); }
+      setStatus("동기화됨 " + new Date().toTimeString().slice(0, 5));
+      if (!silent) hint.innerHTML = "올렸다. 다른 기기에서는 같은 토큰과 Gist ID <b>" + esc(gistInput.value) + "</b> 를 넣으면 자동으로 맞춰진다.";
+      return true;
     } catch (e) {
-      hint.textContent = "실패했다 (" + e.message + "). 토큰 권한에 gist가 있는지, Gist ID가 맞는지 확인해라.";
-    }
-  };
+      setStatus("동기화 실패");
+      if (!silent) hint.textContent = "실패했다 (" + e.message + "). 토큰 권한에 gist가 있는지, Gist ID가 맞는지 확인해라.";
+      return false;
+    } finally { syncing = false; }
+  }
 
-  document.getElementById("syncPull").onclick = async function () {
-    var token = tokenInput.value.trim(), gid = gistInput.value.trim();
-    if (!token || !gid) { hint.textContent = "토큰과 Gist ID가 둘 다 있어야 한다."; return; }
-    if (!confirm("이 기기의 보드를 Gist 내용으로 덮어쓴다. 계속할까?")) return;
-    hint.textContent = "내려받는 중…";
+  async function fetchRemote() {
+    var c = creds();
+    if (!c.token || !c.gid) return null;
+    var res = await fetch("https://api.github.com/gists/" + c.gid, {
+      headers: { "Authorization": "Bearer " + c.token, "Accept": "application/vnd.github+json" }
+    });
+    if (!res.ok) throw new Error(res.status + "");
+    var j = await res.json();
+    var f = j.files && j.files[GH_FILE];
+    if (!f) throw new Error("파일 없음");
+    return JSON.parse(f.content);
+  }
+
+  async function applyRemote(obj) {
+    var keys = Object.keys(obj).filter(function (k) { return k.indexOf("board:") === 0; });
+    for (var i = 0; i < keys.length; i++) await store.set(keys[i], JSON.stringify(obj[keys[i]]));
+    if (obj.__updated) lsSet(LOCAL_TS, obj.__updated);
+    await load();
+    return keys.length;
+  }
+
+  async function pullAll(silent) {
+    var c = creds();
+    if (!c.token || !c.gid) { if (!silent) hint.textContent = "토큰과 Gist ID가 둘 다 있어야 한다."; return; }
+    if (!silent && !confirm("이 기기의 보드를 Gist 내용으로 덮어쓴다. 계속할까?")) return;
+    setStatus("내려받는 중…");
+    if (!silent) hint.textContent = "내려받는 중…";
     try {
-      var res = await fetch("https://api.github.com/gists/" + gid, {
-        headers: { "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json" }
-      });
-      if (!res.ok) throw new Error(res.status + "");
-      var j = await res.json();
-      var f = j.files && j.files[GH_FILE];
-      if (!f) throw new Error("파일 없음");
-      var obj = JSON.parse(f.content);
-      var keys = Object.keys(obj);
-      for (var i = 0; i < keys.length; i++) await store.set(keys[i], JSON.stringify(obj[keys[i]]));
-      hint.textContent = keys.length + "주 내려받았다.";
-      load();
+      var obj = await fetchRemote();
+      var n = await applyRemote(obj);
+      setStatus("동기화됨 " + new Date().toTimeString().slice(0, 5));
+      if (!silent) hint.textContent = n + "주 내려받았다.";
     } catch (e) {
-      hint.textContent = "실패했다 (" + e.message + "). 토큰과 Gist ID를 확인해라.";
+      setStatus("동기화 실패");
+      if (!silent) hint.textContent = "실패했다 (" + e.message + "). 토큰과 Gist ID를 확인해라.";
     }
-  };
+  }
+
+  document.getElementById("syncPush").onclick = function () { pushAll(false); };
+  document.getElementById("syncPull").onclick = function () { pullAll(false); };
+
+  function scheduleAutoPush() {
+    if (!autoBox.checked) return;
+    var c = creds();
+    if (!c.token) return;
+    stamp();
+    setStatus("변경됨…");
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(function () { pushAll(true); }, 4000);
+  }
+  window.__wbAutoPush = scheduleAutoPush;
+
+  /* 시작할 때 한 번: 원격이 더 새로우면 내려받고, 로컬이 더 새로우면 올린다. */
+  async function autoInit() {
+    if (!autoBox.checked) return;
+    var c = creds();
+    if (!c.token || !c.gid) return;
+    setStatus("확인 중…");
+    try {
+      var obj = await fetchRemote();
+      var remoteTs = obj.__updated || "";
+      var localTs = lsGet(LOCAL_TS) || "";
+      if (remoteTs && (!localTs || remoteTs > localTs)) {
+        await applyRemote(obj);
+        setStatus("최신으로 맞춤 " + new Date().toTimeString().slice(0, 5));
+      } else if (localTs && localTs > remoteTs) {
+        await pushAll(true);
+      } else {
+        setStatus("동기화됨 " + new Date().toTimeString().slice(0, 5));
+      }
+    } catch (e) { setStatus("동기화 실패"); }
+  }
+  setTimeout(autoInit, 800);
+  window.addEventListener("focus", function () { autoInit(); });
 
   /* PWA: 배포했을 때만 동작한다. 대화 안에서는 조용히 무시된다. */
   if ("serviceWorker" in navigator && location.protocol === "https:") {
